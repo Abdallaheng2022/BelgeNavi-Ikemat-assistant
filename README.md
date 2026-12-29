@@ -27,7 +27,7 @@ flowchart LR
 5. **Guardrails** compares the answer with the retrieved chunks and lists its problems.
 6. **Summary** writes up to 12 short bullets.
 
-Qwen3-4B runs the first six steps locally, in 4-bit when there is a GPU. GPT-4o writes the summary if `OPENAI_API_KEY` is set; otherwise the local model does.
+Qwen3-4B runs steps 1, 3, 4 and 5 locally, in 4-bit when there is a GPU. GPT-4o writes the summary if `OPENAI_API_KEY` is set; otherwise the local model does.
 
 ---
 

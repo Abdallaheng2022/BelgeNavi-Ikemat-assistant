@@ -25,7 +25,6 @@ from prompts import (
     get_composer_analysis_messages,
     get_form_filler_analysis_messages,
     get_guardrails_analysis_messages,
-    get_retriever_analysis_messages,
     get_summary_analysis_messages,
 )
 
@@ -44,7 +43,6 @@ class BelgeState(TypedDict, total=False):
     lang: str
     classified_json: Dict[str, Any]
     extra_knowledge: List[Dict[str, str]]  # retrieved chunks: source, url, text
-    top_chunks: Dict[str, Any]  # the retrieval plan
     citations: Dict[str, Any]
     checklist_composer: Dict[str, Any]
     form_filler: Dict[str, Any]
@@ -105,11 +103,10 @@ def classifier(state: BelgeState):
 
 def retriever(state: BelgeState):
     classified = state["classified_json"]
-    with traced("faiss_search") as span:
+    with traced("retriever") as span:
         chunks = retrieve(state["query"], classified["lang"])
         span.update(input=state["query"], output=chunks)
-    plan = run_step("retriever", get_retriever_analysis_messages(state["query"], classified, chunks))
-    return {"top_chunks": plan, "extra_knowledge": chunks}
+    return {"extra_knowledge": chunks}
 
 
 def citer(state: BelgeState):
@@ -175,7 +172,6 @@ def summarize(state: BelgeState):
         extra_knowledge=state["extra_knowledge"],
         form_filler=state["form_filler"],
         guardrails=state["guardrails"],
-        top_chunks=state["top_chunks"],
     )
     # GPT-4o writes the summary. Without an OpenAI key the local model does it.
     return {"summary": run_step("summarize", messages, use_gpt=bool(os.getenv("OPENAI_API_KEY")))}

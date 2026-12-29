@@ -14,7 +14,6 @@ import BelgeNavi
 CHUNK = {"source": "fees.pdf", "url": "https://www.goc.gov.tr/fees", "text": "Residence permit document fee: 810.00 TL"}
 ANSWERS = [
     {"lang": "en", "service": "ikamet_renewal", "slots": {}},
-    {"search": {}},
     {
         "answer": {"required_docs": [], "steps": [], "fees": "810.00 TL"},
         "links": [{"label": "x", "url": "https://made-up.example"}],
@@ -48,7 +47,7 @@ def pipeline(monkeypatch):
 def test_retrieved_text_reaches_the_steps_that_need_it(pipeline):
     model, _ = pipeline
     BelgeNavi.run("What is the fee?", BelgeNavi.build_app())
-    citer, guardrails, summary = model.prompts[2], model.prompts[5], model.prompts[6]
+    citer, guardrails, summary = model.prompts[1], model.prompts[4], model.prompts[5]
     assert CHUNK["text"] in citer
     assert CHUNK["text"] in guardrails
     assert "GUARDRAILS_ISSUE" in summary

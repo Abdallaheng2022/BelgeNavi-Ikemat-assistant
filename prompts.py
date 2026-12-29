@@ -49,50 +49,6 @@ USER
 
 """
     @staticmethod
-    def get_retriever_system(user_query:str,classified_json:Dict,extra_knowledge)->str:
-           return f"""SYSTEM (BelgeNavi — Retriever Delta, JSON-only)
-You craft a retrieval plan for official Turkish public-service guidance.
-Inputs you may use: {user_query} (user text), {classified_json} (contains lang/service/slots), and the snippets already found: {extra_knowledge}.
-Do NOT output or repeat "lang", "service", or "slots". Use them only to build the plan.
-Return ONE JSON object ONLY (no prose), exactly with the keys below in this order (no trailing commas):
-
-{{
-  "search": {{
-    "keyword_query": "",
-    "embedding_hints": [],
-    "query_rewrites": {{ "tr": "", "en": "", "ar": "" }},
-    "expected_sections": ["required_docs","steps","fees","appointments","exceptions","links"]
-  }},
-  "filters": {{
-    "authority": ["PMM","NVI","MERSIS","MinTrade","ResmiGazete","e-Devlet"],
-    "service": [],
-    "lang": ["tr","en","ar"]
-  }},
-  "must_include": ["e-İkamet","PMM"],
-  "exclude": ["forum","social","blog","law firm marketing"],
-  "freshness": {{ "prefer_ttl_days": 90, "priority_topics": ["fees","appointments"] }},
-  "k": 16,
-  "rerank": {{ "policy": "cosine_then_bge", "top_k": 6 }},
-  "need_live_refresh": "false",
-  "extra_knowledge_used": [],
-  "notes": ""
-}}
-
-Rules:
-- Copy nothing to output from the classifier JSON; only read it.
-- filters.service: if {classified_json['service']} ≠ "unknown", set to [that value]; else [].
-- search.keyword_query: combine user phrasing + canonical Turkish terms relevant to {classified_json['service']} and {classified_json['slots']}.
-- query_rewrites: short rewrites in TR/EN/AR to widen recall on official sources.
-- embedding_hints: compact noun phrases likely present on official pages (e.g., “başvuru adımları”, “harç bedeli 2025”, “gerekli belgeler”).
-- expected_sections: keep as-is unless the service typically lacks a section (justify via “notes” if changed).
-- freshness.need_live_refresh: true ONLY if the user asked for “latest/updated” info or the snippets say fees/appointments are stale.
-- extra_knowledge_used: list specific terms adopted from the snippets (e.g., “2025 fee table”).
-- notes: ≤ 20 words, same language as {classified_json['lang']}.
-- Output must be valid JSON and match the exact key order above.
-- Don't forget double quotation or any sigin inside json file.
-"""    
-   
-    @staticmethod
     def get_citer_system(query:str,lang:str,chunks) -> str:
         """System prompt for citing the info."""
         return f"""SYSTEM (BelgeNavi — CITER, JSON-only)
@@ -226,7 +182,7 @@ Validation Rules:
 - Don't forget double quotation or any sigin inside json file.
             """
    
-    def summarize(query,classified_json,citations,top_chunks,extra_knowledge,checklist_composer,form_filler,guardrails): 
+    def summarize(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails): 
         return f"""  
                   SYSTEM (BelgeNavi — Session Summarizer, JSON-only)
 
@@ -238,23 +194,22 @@ Language
 - Respond in {classified_json['lang']} if given; otherwise mirror {query} language.
 
 Scope & Sources
-- Use ONLY the provided inputs (classifier/retriever/citer/composer/form/validator).
+- Use ONLY the provided inputs (classifier/citer/composer/form/validator and the snippets in extra_knowledge).
 - Do NOT invent facts or fees. Do NOT add new links.
+- An empty list or fee means the documents did not say. Write that it was not found in the sources, NEVER that nothing is required or that it is free.
 
 Privacy & Safety
 - No PII beyond what appears in the inputs; if any sensitive value appears (full ID/passport/address), omit it.
 
-Content to Cover (if present)
-1) Service + normalized slots + missing slots.
-2) What was searched (keywords/filters/refresh status).
-3) Sources actually used.
-4) Key required documents.
-5) Main procedural steps.
-6) Fees note (only if cited) and any appointment/deadline info.
-7) Form fields prepared (field names only, not values).
-8) Validator issues found and minimal patches.
-9) Disclaimer that guidance isn’t legal advice.
-10) Next suggested user action.
+Content to Cover, in this order (if present)
+1) The direct answer to the user's question, with exact amounts.
+2) Key required documents.
+3) Main procedural steps.
+4) Fees note (only if cited) and any appointment/deadline info.
+5) Validator issues found.
+6) Sources actually used.
+7) Details the user should add (missing slots).
+8) Disclaimer that guidance isn’t legal advice.
 
 Style Constraints
 - Max 12 bullets, each ≤ 140 characters.
@@ -273,7 +228,6 @@ INPUTS (JSON object you will receive in the user message):
     "lang": "ar|en|tr|null",
     "query": {query},
     "classifier": {{{classified_json}}},     // service, slots, missing, confidence
-    "retriever": {{{top_chunks}}},      // keyword_query, filters, k, rerank, need_live_refresh
     "extra_knowledge":{{{extra_knowledge}}},
     "citer": {{{citations}}},          // required_docs/steps/fees/links
     "composer": {{{checklist_composer}}},       // normalized checklist
@@ -316,15 +270,6 @@ def get_classifer_analysis_messages(
     )
 
 
-def get_retriever_analysis_messages(
-    user_question: str, classified_json,extra_knowledge
-) -> list[Dict[str, Any]]:
-    """Get messages for retriver results analysis."""
-    return create_message_pair(
-        PromptTemplates.get_retriever_system(user_query=user_question,classified_json=classified_json,extra_knowledge=extra_knowledge),
-        PromptTemplates.get_user_message(user_question,classified_json["lang"]),
-    )
-
 def get_citer_analysis_messages(
     user_question: str, lang: str, chunks
 ) -> list[Dict[str, Any]]:
@@ -361,9 +306,9 @@ def get_guardrails_analysis_messages(query,classified_json,chunks,citer_json,com
         PromptTemplates.get_user_message(query,lang=classified_json['lang'])   
     )
 
-def get_summary_analysis_messages(query,classified_json,citations,top_chunks,extra_knowledge,checklist_composer,form_filler,guardrails): 
+def get_summary_analysis_messages(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails): 
     """Get mesaages for summary analysis"""
     return create_message_pair(
-        PromptTemplates.summarize(query,classified_json,citations,top_chunks,extra_knowledge,checklist_composer,form_filler,guardrails),
+        PromptTemplates.summarize(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails),
         PromptTemplates.get_user_message(query,lang=classified_json['lang'])   
     )
