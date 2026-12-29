@@ -13,13 +13,15 @@ langchain-huggingface<1.0
 langgraph
 langfuse
 openai
-tiktoken
+langchain-openai<1.0
 
 # Local models and translation
 transformers
+sentence-transformers
 torch
 accelerate
 bitsandbytes
+json-repair
 sentencepiece
 numpy
 
@@ -28,5 +30,5 @@ faiss-cpu
 qdrant-client
 
 # Document parsing
-PyPDF2
+pypdf[crypto]
 python-docx

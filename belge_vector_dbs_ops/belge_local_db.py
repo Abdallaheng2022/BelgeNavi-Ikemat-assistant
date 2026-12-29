@@ -1,31 +1,44 @@
-from langchain_community.vectorstores import FAISS
+import os
+from functools import lru_cache
+from pathlib import Path
+
 from dotenv import load_dotenv
-from langchain.embeddings import OpenAIEmbeddings
-import sys,os
-env_path = os.path.join('/home/abdo/Downloads/LLMs_apps_github/belgeNavi/.env')
-load_dotenv(env_path)
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from langchain_community.vectorstores import FAISS
+from langchain_huggingface import HuggingFaceEmbeddings
 
-def generate_embeddings(chunk_size):
-            embeddings_model = OpenAIEmbeddings(chunk_size=1000)
-            return embeddings_model
+load_dotenv()
 
-
-class FAISSProvider:
-    def __init__(self,db_path,db_name,chunk_size,process_type,query):
-        if process_type =="load":    
-            vec_db=FAISS.load_local(folder_path=db_path, embeddings=generate_embeddings(chunk_size),index_name=db_name,allow_dangerous_deserialization=True) 
-        if process_type=="retrieve":
-            vec_db=FAISS.load_local(folder_path=db_path, embeddings=generate_embeddings(chunk_size),index_name=db_name,allow_dangerous_deserialization=True) 
-            self.retrieve_relevant_context(query,vec_db=vec_db)  
-   
-    def retrieve_relevant_context(self,query, vec_db,k=5):
-       if vec_db != None:
-            #This function runs ANN search on the VectorDatabases
-            docs = vec_db.similarity_search(query,k=k)
-            return docs
-       else:
-            return None 
+STORE_DIR = Path(__file__).resolve().parent / "belge_vdbs_store"
+# Changing this model means rebuilding the indexes with belge_air_flow.py.
+EMBED_MODEL = os.getenv("EMBED_MODEL", "intfloat/multilingual-e5-small")
 
 
+@lru_cache(maxsize=1)
+def generate_embeddings():
+    """Local multilingual embeddings. The e5 models expect these two prefixes."""
+    return HuggingFaceEmbeddings(
+        model_name=EMBED_MODEL,
+        model_kwargs={"device": os.getenv("EMBED_DEVICE", "cpu")},
+        encode_kwargs={"normalize_embeddings": True, "prompt": "passage: "},
+        query_encode_kwargs={"normalize_embeddings": True, "prompt": "query: "},
+    )
 
+
+@lru_cache(maxsize=None)
+def load_index(lang: str):
+    """Load the index of one language ("tr", "en" or "ar") once and keep it in memory."""
+    return FAISS.load_local(
+        folder_path=str(STORE_DIR),
+        embeddings=generate_embeddings(),
+        index_name=f"belge_vdb_{lang}",
+        # The .pkl files are built by this project. Never load one from elsewhere.
+        allow_dangerous_deserialization=True,
+    )
+
+
+def retrieve(query: str, lang: str, k: int = 5):
+    """Return the k chunks closest to the query, each as its source file, web address and original text."""
+    return [
+        {key: doc.metadata[key] for key in ("source", "url", "text")}
+        for doc in load_index(lang).similarity_search(query, k=k)
+    ]

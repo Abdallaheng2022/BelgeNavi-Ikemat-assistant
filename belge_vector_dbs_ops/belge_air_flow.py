@@ -1,112 +1,108 @@
-from VB_handler import VectorDBConfig,VectorDBWrapper
-from dotenv import load_dotenv
+"""Build the three FAISS indexes (TR / EN / AR) from every PDF and Word file in data/.
+
+Run from the project folder:  python belge_vector_dbs_ops/belge_air_flow.py
+"""
 import os
-from langchain_community.vectorstores import FAISS
-from langchain_community.embeddings import OpenAIEmbeddings
-from langchain.text_splitter import RecursiveCharacterTextSplitter,CharacterTextSplitter
-from PyPDF2 import PdfReader
-import glob
-from transformers import M2M100ForConditionalGeneration,M2M100Tokenizer
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+import re
+import sys
 from pathlib import Path
+
+import torch
 from docx import Document
-env_path = os.path.join('.env')
-load_dotenv(env_path)
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
+from pypdf import PdfReader
+from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
 
-MODEL_DIR = os.path.expanduser(
-    "~/Downloads/LLMs_apps_github/belgeNavi/small100"  # وحّد المسار هنا
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from belge_local_db import STORE_DIR, generate_embeddings
 
-
-def extract_text_from_pdf(pdf_file):
-     """
-      It takes the pdf and extracts the textual content from it.
-     """
-     reader = PdfReader(pdf_file)
-     raw_text= ""
-     for idx, page in enumerate(reader.pages):
-          text = page.extract_text()
-          if text:
-               raw_text+=text
-     return raw_text 
-
-def generate_embeddings():
-    embeddings_model = OpenAIEmbeddings(chunk_size=1000)
-    return embeddings_model
-
-def chunk_the_text(raw_text):
-    # Initialize the text splitter
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000,chunk_overlap=100)
-    # Split the text
-    texts = text_splitter.split_text(raw_text)
-    return texts
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+TRANSLATOR = os.getenv("TRANSLATOR_MODEL", "facebook/m2m100_418M")
+LANGS = ("tr", "en", "ar")
 
 
-def create_vector_faiss_database(raw_text):
-
-    # Save the vector of texts of pdf into FAISS
-    vec_db = FAISS.from_texts(raw_text, generate_embeddings())
-    return vec_db
-
-def SLMtranslator(text,trgtlang):
-      """
-       translate from en to tr, tr to ar, ar to tr
-      """        
-      model = M2M100ForConditionalGeneration.from_pretrained(MODEL_DIR)
-      tokenizer = M2M100Tokenizer.from_pretrained(MODEL_DIR)
-      tokenizer.src_lang = "en"
-      tokenizer.tgt_lang = trgtlang
-      encoded = tokenizer(text, return_tensors="pt")
-      generated_tokens = model.generate(**encoded)
-      translated_text=tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)
-      return translated_text    
+def read_file(path: Path) -> str:
+    if path.suffix == ".pdf":
+        return "\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    return "\n".join(p.text for p in Document(path).paragraphs)
 
 
+def detect_lang(text: str) -> str:
+    """The source files are only Turkish or English, so common words are enough."""
+    words = re.findall(r"\w+", text.lower())
+    turkish = sum(w in {"ve", "bir", "ile", "için", "bu", "veya", "olarak"} for w in words)
+    english = sum(w in {"the", "of", "and", "to", "in", "is", "for"} for w in words)
+    return "tr" if turkish > english else "en"
 
-MODEL_DIR = Path("~/Downloads/LLMs_apps_github/belgeNavi/m2m100_418M").expanduser()
 
-tok = M2M100Tokenizer.from_pretrained(str(MODEL_DIR), local_files_only=True)
-model = M2M100ForConditionalGeneration.from_pretrained(str(MODEL_DIR), local_files_only=True)
+def page_url(text: str) -> str:
+    """Pages saved from a browser print their own address and page number (.../page 1/2)."""
+    match = re.search(r"(https?://\S+?)(?:\?\S*)?\s+\d+/\d+", text)
+    return match.group(1) if match else ""
 
-def translate_m2m(text, src="en", tgt="tr"):
+
+def load_chunks() -> list[dict]:
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    chunks = []
+    for path in sorted([*DATA_DIR.glob("*.pdf"), *DATA_DIR.glob("*.docx")]):
+        text = re.sub(r"[ \t]+", " ", read_file(path))
+        lang = detect_lang(text)
+        url = page_url(text)
+        parts = splitter.split_text(text)
+        print(f"{len(parts):4d} chunks  {lang}  {path.name}")
+        chunks += [{"text": p, "lang": lang, "source": path.name, "url": url} for p in parts]
+    return chunks
+
+
+def split_sentences(text: str) -> list[str]:
+    """The translator loses words on long inputs, so it gets short pieces."""
+    text = re.sub(r"\s*\n\s*", " ", text)
+    pieces = RecursiveCharacterTextSplitter(
+        chunk_size=300, chunk_overlap=0, separators=[". ", "; ", ", ", " "], keep_separator="end"
+    ).split_text(text)
+    return [p.strip() for p in pieces if p.strip()]
+
+
+def translate(texts: list[str], src: str, tgt: str, batch_size: int = 16) -> list[str]:
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    tok = M2M100Tokenizer.from_pretrained(TRANSLATOR)
+    model = M2M100ForConditionalGeneration.from_pretrained(TRANSLATOR).to(device).eval()
     tok.src_lang = src
-    enc = tok(text, return_tensors="pt")
-    gen = model.generate(**enc, max_new_tokens=256, forced_bos_token_id=tok.get_lang_id(tgt))
-    return tok.batch_decode(gen, skip_special_tokens=True)[0]
-pdf_file_paths = glob.glob("backend/data/*.pdf")
-docx_file_paths = glob.glob("backend/data/*.docx")
-raw_text = ' '
-for pdf_path in  pdf_file_paths:
-   raw_text =extract_text_from_pdf(pdf_path)  
-   raw_text+='\n'
 
-for docx_path in docx_file_paths:
-       doc = Document(docx_path)
-       for paragraph in doc.paragraphs:
-             raw_text += paragraph.text
-       raw_text+="\n"                
+    sentences = {s for t in texts for s in split_sentences(t)}
+    todo = sorted((s for s in sentences if re.search(r"[^\W\d_]", s)), key=len)
+    done = {s: s for s in sentences}  # numbers and symbols stay as they are
+    for i in range(0, len(todo), batch_size):
+        batch = todo[i:i + batch_size]
+        enc = tok(batch, return_tensors="pt", padding=True).to(device)
+        with torch.no_grad():
+            out = model.generate(
+                **enc, num_beams=1, no_repeat_ngram_size=4, max_length=None,
+                max_new_tokens=int(enc["input_ids"].shape[1] * 1.6) + 10,
+                forced_bos_token_id=tok.get_lang_id(tgt),
+            )
+        done.update(zip(batch, tok.batch_decode(out, skip_special_tokens=True)))
+        if (i // batch_size) % 10 == 0:
+            print(f"{src}->{tgt} {i + len(batch)}/{len(todo)}", flush=True)
+    return [" ".join(done[s] for s in split_sentences(t)) for t in texts]
 
-chunck_ls=chunk_the_text(raw_text)  
-chunk_ar_ls =[]
-chunk_en_ls = []
-chunk_tr_ls = [] 
-for chunk in chunck_ls:
-    chunk_ar_ls+=[translate_m2m(chunk,tgt="ar")]     
-    chunk_en_ls+=[translate_m2m(chunk,tgt="en")]  
-    chunk_tr_ls+=[translate_m2m(chunk,tgt="tr")] 
-    
-vdb_ar=create_vector_faiss_database(chunk_ar_ls)
-vdb_en=create_vector_faiss_database(chunk_en_ls)
-vdb_tr=create_vector_faiss_database(chunk_tr_ls)
 
-vdb_ar.save_local(folder_path=".",index_name="belge_vdb_ar")
-vdb_en.save_local(folder_path=".",index_name="belge_vdb_en")   
-vdb_tr.save_local(folder_path=".",index_name="belge_vdb_tr")  
+def build(tgt: str, chunks: list[dict]):
+    texts = [c["text"] for c in chunks]
+    for src in ("tr", "en"):
+        ids = [i for i, c in enumerate(chunks) if c["lang"] == src and src != tgt]
+        if ids:
+            for i, text in zip(ids, translate([texts[i] for i in ids], src, tgt)):
+                texts[i] = text
+    # Search uses the translation. The model reads the original, so no fact depends on the translator.
+    metadatas = [{"source": c["source"], "url": c["url"], "text": c["text"]} for c in chunks]
+    db = FAISS.from_texts(texts, generate_embeddings(), metadatas=metadatas)
+    db.save_local(folder_path=str(STORE_DIR), index_name=f"belge_vdb_{tgt}")
+    print(f"saved belge_vdb_{tgt}: {len(texts)} chunks", flush=True)
 
-qdrant_config = VectorDBConfig.qdrant(
-       url=os.getenv("QD_END_POINT"),
-       api_key=os.getenv("QD_API_KEY")
-      )  
-db=VectorDBWrapper(qdrant_config)
-if db.connect():
-        print("Qdrant connected sucess")
+
+if __name__ == "__main__":
+    all_chunks = load_chunks()
+    for lang in sys.argv[1:] or LANGS:
+        build(lang, all_chunks)

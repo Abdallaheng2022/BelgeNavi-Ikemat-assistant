@@ -1,16 +1,24 @@
+from typing import Literal
+
 from fastapi import FastAPI
 from pydantic import BaseModel
-from BelgeNavi import build_app,run
+
+from BelgeNavi import build_app, run
 
 app = FastAPI(title="BelgeNavi")
 graph = build_app()
 
+
 class Ask(BaseModel):
     query: str
-    lang: str = "auto"
+    lang: Literal["auto", "tr", "en", "ar"] = "auto"
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
 
 @app.post("/ask")
 def ask(body: Ask):
-    print(body)
-    result=run(body.query,graph)
-    return result
+    return run(body.query, graph, body.lang)

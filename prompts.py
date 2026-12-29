@@ -52,7 +52,7 @@ USER
     def get_retriever_system(user_query:str,classified_json:Dict,extra_knowledge)->str:
            return f"""SYSTEM (BelgeNavi — Retriever Delta, JSON-only)
 You craft a retrieval plan for official Turkish public-service guidance.
-Inputs you may use: {user_query} (user text), {classified_json} (contains lang/service/slots), {extra_knowledge}.
+Inputs you may use: {user_query} (user text), {classified_json} (contains lang/service/slots), and the snippets already found: {extra_knowledge}.
 Do NOT output or repeat "lang", "service", or "slots". Use them only to build the plan.
 Return ONE JSON object ONLY (no prose), exactly with the keys below in this order (no trailing commas):
 
@@ -79,26 +79,27 @@ Return ONE JSON object ONLY (no prose), exactly with the keys below in this orde
 }}
 
 Rules:
-- Copy nothing to output from {classified_json}; only read it.
+- Copy nothing to output from the classifier JSON; only read it.
 - filters.service: if {classified_json['service']} ≠ "unknown", set to [that value]; else [].
 - search.keyword_query: combine user phrasing + canonical Turkish terms relevant to {classified_json['service']} and {classified_json['slots']}.
 - query_rewrites: short rewrites in TR/EN/AR to widen recall on official sources.
 - embedding_hints: compact noun phrases likely present on official pages (e.g., “başvuru adımları”, “harç bedeli 2025”, “gerekli belgeler”).
 - expected_sections: keep as-is unless the service typically lacks a section (justify via “notes” if changed).
-- freshness.need_live_refresh: true ONLY if the user asked for “latest/updated” info or {extra_knowledge} says fees/appointments are stale.
-- extra_knowledge_used: list specific terms adopted from {extra_knowledge} (e.g., “2025 fee table”).
+- freshness.need_live_refresh: true ONLY if the user asked for “latest/updated” info or the snippets say fees/appointments are stale.
+- extra_knowledge_used: list specific terms adopted from the snippets (e.g., “2025 fee table”).
 - notes: ≤ 20 words, same language as {classified_json['lang']}.
 - Output must be valid JSON and match the exact key order above.
 - Don't forget double quotation or any sigin inside json file.
 """    
    
     @staticmethod
-    def get_citer_system(query:str,lang:str,top_chunks_jsonl,extra_knowledge) -> str:
+    def get_citer_system(query:str,lang:str,chunks) -> str:
         """System prompt for citing the info."""
         return f"""SYSTEM (BelgeNavi — CITER, JSON-only)
 You turn retrieved official snippets into a concise, citation-first summary.
-Inputs: {query}, {lang}, {top_chunks_jsonl}, {extra_knowledge}.
-Facts MUST come ONLY from {top_chunks_jsonl}. Respond in {lang}. No prose outside JSON.
+Question: {query}
+Snippets (each has a "source" file name and its "text"): {chunks}
+Facts MUST come ONLY from the snippets. Respond in {lang}. No prose outside JSON.
 
 Return ONE JSON object ONLY, with these keys in this order (no trailing commas):
 {{
@@ -109,30 +110,28 @@ Return ONE JSON object ONLY, with these keys in this order (no trailing commas):
     "fees": "",
     "notes": []
   }},
-  "links": [
-    {{ "label": "", "url": "", "authority": "", "last_seen": "YYYY-MM-DD" }}
-  ],
-  "missing_topics": [],
-  "used_sources": []
+  "used_sources": [],
+  "missing_topics": []
 }}
 
 Rules:
 - Build short, user-ready bullets; keep official Turkish terms (e-İkamet, Nüfus, MERSİS).
 - Each list item MUST be directly supported by at least one provided snippet.
 - Do NOT invent fees/dates. If fees/appointments absent → add their names in "missing_topics".
-- "links": include distinct source pages you actually used (url + authority + last_seen).
-- "used_sources": repeat the URLs you relied on (order by importance).
+- Do not write links or URLs.
+- "used_sources": NEVER leave it out; the exact "source" file names you relied on (order by importance).
+- If the snippets do not answer the question, leave the lists empty and say so in "notes".
 - Output valid JSON only.
 - Don't forget double quotation or any sigin inside json file.
 
 """
 
     @staticmethod
-    def get_composer_system(query,lang,classified_json,cited_bullets_jsonl,extra_knwoledge) -> str:
+    def get_composer_system(query,lang,classified_json,cited_bullets_jsonl) -> str:
         """User prompt for analyzing Google search results."""
         return f"""SYSTEM (BelgeNavi — COMPOSER_CHECKLIST, JSON-only)
 You normalize a citer summary into a standard checklist payload.
-Inputs: {lang}, {query}, {classified_json['slots']}, {classified_json['service']}, {cited_bullets_jsonl}, {extra_knwoledge}.
+Inputs: {lang}, {query}, {classified_json['slots']}, {classified_json['service']}, {cited_bullets_jsonl}.
 Respond in {lang}. No prose outside JSON.
 
 Return ONE JSON object ONLY, with these keys in this order:
@@ -144,9 +143,6 @@ Return ONE JSON object ONLY, with these keys in this order:
     "optional_docs": [],
     "steps": [],
     "fees": {{ "amount": "None", "currency": "TRY", "notes": "" }},
-    "links": [
-      {{ "label": "", "url": "", "authority": "", "last_seen": "YYYY-MM-DD" }}
-    ],
     "disclaimer": ""
   }},
   "open_questions": [],
@@ -154,8 +150,9 @@ Return ONE JSON object ONLY, with these keys in this order:
 }}
 
 Rules:
-- Copy supported items from {cited_bullets_jsonl['answer']}; move anything uncertain to "open_questions".
-- If {cited_bullets_jsonl['answer']['fees']} is a text, keep numeric part in fees.amount if clear, else leave null and put the text in fees.notes.
+- Do not write links or URLs.
+- Copy supported items from the citer "answer"; move anything uncertain to "open_questions".
+- If the citer "fees" is a text, keep numeric part in fees.amount if clear, else leave null and put the text in fees.notes.
 - Preserve {lang} style and official terms; don’t add new facts.
 - "slots_echo": shallow echo of {classified_json['slots']} for UI (e.g., city, district, permit_type).
 - "disclaimer": short, neutral guidance notice (not legal advice).
@@ -164,12 +161,12 @@ Rules:
  """
 
     @staticmethod
-    def get_form_filler_system(query,lang,classified_json,extra_knowledge,composer_checklist) -> str:
+    def get_form_filler_system(query,lang,classified_json,composer_checklist) -> str:
         """System prompt for analyzing Bing search results."""
         return f"""
                 #SYSTEM (BelgeNavi — FORM_FILLER, JSON-only)
 You propose a printable form-preview from the checklist + slots (no submission, no PII storage).
-Inputs: {query},{extra_knowledge}, {classified_json["service"]}, {classified_json["slots"]}, {composer_checklist}.
+Inputs: {query}, {classified_json["service"]}, {classified_json["slots"]}, {composer_checklist}.
 Respond in {classified_json["lang"]}. No prose outside JSON.
 
 Return ONE JSON object ONLY, with these keys in this order:
@@ -195,11 +192,12 @@ Rules:
 - Don't forget double quotation or any sigin inside json file.
             """
     @staticmethod    
-    def get_guardrails_system(query,classified_json,citer_json,composer_json,form_json):    
+    def get_guardrails_system(query,classified_json,chunks,citer_json,composer_json,form_json):    
         return f"""
             SYSTEM (BelgeNavi — GUARDRAILS VALIDATOR, JSON-only)
 You check only the generated payloads (citer/composer/form) for policy, sourcing, language, and safety.
 Inputs: {query}, {classified_json["service"]}, {citer_json}, {composer_json}, {form_json}.
+Retrieved snippets, the only allowed evidence: {chunks}
 - Don't and mustn't write a long text before the output please please please.
 - Must and Must please shorten and summarize reasoning about the inputs and fill the json with the final output based on the input.
 - Respond in {classified_json["lang"]}. Do NOT output “OK/Fail”; return issues and minimal patches only. No prose outside JSON.
@@ -218,7 +216,7 @@ Return ONE JSON object ONLY, with these keys in this order:
 
 Validation Rules:
 - please shorten and summarize reasoning about the inputs and fill the json with the final output based on the input.
-- Sourcing: every fact in citer/composer should be traceable to a link in citer.links; if missing → add an issue and propose a minimal fix (e.g., remove the fact or add an existing link).
+- Sourcing: every fact in citer/composer should be traceable to the retrieved snippets; if missing → add an issue and propose removing the fact.
 - No invention: remove/flag invented fees/dates; prefer neutral phrasing (“fees vary by …”).
 - Language: outputs must match {classified_json["lang"]}; fix drift (e.g., English sentence in Arabic output).
 - Safety/PII: the form must avoid sensitive fields (passwords, full ID numbers, full address). If present → issue + patch to remove/rename.
@@ -249,7 +247,7 @@ Privacy & Safety
 Content to Cover (if present)
 1) Service + normalized slots + missing slots.
 2) What was searched (keywords/filters/refresh status).
-3) Sources actually used (authority/domain) and last_seen notes.
+3) Sources actually used.
 4) Key required documents.
 5) Main procedural steps.
 6) Fees note (only if cited) and any appointment/deadline info.
@@ -277,7 +275,7 @@ INPUTS (JSON object you will receive in the user message):
     "classifier": {{{classified_json}}},     // service, slots, missing, confidence
     "retriever": {{{top_chunks}}},      // keyword_query, filters, k, rerank, need_live_refresh
     "extra_knowledge":{{{extra_knowledge}}},
-    "citer": {{{citations}}},          // required_docs/steps/fees/links with last_seen
+    "citer": {{{citations}}},          // required_docs/steps/fees/links
     "composer": {{{checklist_composer}}},       // normalized checklist
     "form": {{{form_filler}}},           // form schema (field names & types)
     "validator": {{{guardrails}}}       // issues, suggested_patches, must_show_disclaimer
@@ -328,38 +326,38 @@ def get_retriever_analysis_messages(
     )
 
 def get_citer_analysis_messages(
-    user_question: str, lang: str,top_chunks_jsonl,extra_knowledge
+    user_question: str, lang: str, chunks
 ) -> list[Dict[str, Any]]:
     """Get messages for citer results analysis."""
     return create_message_pair(
-        PromptTemplates.get_citer_system(user_question,lang,top_chunks_jsonl,extra_knowledge),
+        PromptTemplates.get_citer_system(user_question,lang,chunks),
         PromptTemplates.get_user_message(user_question,lang),
     )
 
 
 def get_composer_analysis_messages(
-    user_question: str, lang: str, classified_json,cited_bullets_jsonl:dict,extra_knowledge
+    user_question: str, lang: str, classified_json,cited_bullets_jsonl:dict
 ) -> list[Dict[str, Any]]:
     """Get messages for composer results analysis."""
     return create_message_pair(
-        PromptTemplates.get_composer_system(user_question,lang,classified_json,cited_bullets_jsonl,extra_knowledge),
+        PromptTemplates.get_composer_system(user_question,lang,classified_json,cited_bullets_jsonl),
         PromptTemplates.get_user_message(user_question, lang)
     )
 
 
 def get_form_filler_analysis_messages(
-    user_question: str, lang: str, extra_knowledge ,classified_json,checklist_json
+    user_question: str, lang: str, classified_json,checklist_json
 ) -> list[Dict[str, Any]]:
     """Get messages for form filler analysis."""
     return create_message_pair(
-        PromptTemplates.get_form_filler_system(user_question,lang=lang,extra_knowledge=extra_knowledge,
+        PromptTemplates.get_form_filler_system(user_question,lang=lang,
                                                classified_json=classified_json,composer_checklist=checklist_json),
         PromptTemplates.get_user_message(user_question,lang=lang)
     )
-def get_guardrails_analysis_messages(query,classified_json,citer_json,composer_json,form_json): 
+def get_guardrails_analysis_messages(query,classified_json,chunks,citer_json,composer_json,form_json): 
     """Get messages for guardrails analysis"""
     return create_message_pair(
-        PromptTemplates.get_guardrails_system(query=query,classified_json=classified_json,citer_json=citer_json,composer_json=composer_json,form_json=form_json),
+        PromptTemplates.get_guardrails_system(query=query,classified_json=classified_json,chunks=chunks,citer_json=citer_json,composer_json=composer_json,form_json=form_json),
         PromptTemplates.get_user_message(query,lang=classified_json['lang'])   
     )
 
