@@ -163,18 +163,51 @@ def guardrails(state: BelgeState):
     ))}
 
 
+def without_empty(value):
+    """Drop empty fields. The model read an empty list as "no documents are required"."""
+    if isinstance(value, dict):
+        cleaned = {k: without_empty(v) for k, v in value.items()}
+        return {k: v for k, v in cleaned.items() if v not in (None, "", "None", [], {})}
+    return value
+
+
+NOT_FOUND = {
+    "tr": "Belgelerde bu sorunun cevabı bulunamadı.",
+    "en": "The documents do not answer this question.",
+    "ar": "لم أجد إجابة هذا السؤال في المستندات.",
+}
+
+
+def summary_without_gpt(state: BelgeState) -> Dict[str, Any]:
+    """Build the bullets from the cited answer. Qwen3-4B added documents and steps of its own here."""
+    lang = state["classified_json"]["lang"]
+    answer = state["citations"]["answer"]
+    bullets = []
+    for part in ("fees", "required_docs", "steps", "notes"):
+        value = answer.get(part) or []
+        bullets += [str(item) for item in (value if isinstance(value, list) else [value])]
+    bullets = bullets or [NOT_FOUND[lang]]
+    disclaimer = state["guardrails"].get("must_show_disclaimer")
+    if disclaimer:
+        bullets.append(str(disclaimer))
+    return {"lang": lang, "bullets": bullets}
+
+
 def summarize(state: BelgeState):
+    if not os.getenv("OPENAI_API_KEY"):
+        with traced("summarize") as span:
+            summary = summary_without_gpt(state)
+            span.update(input=state["citations"], output=summary)
+        return {"summary": summary}
+
     messages = get_summary_analysis_messages(
         query=state["query"],
         classified_json=state["classified_json"],
-        citations=state["citations"],
-        checklist_composer=state["checklist_composer"],
-        extra_knowledge=state["extra_knowledge"],
-        form_filler=state["form_filler"],
-        guardrails=state["guardrails"],
+        citations=without_empty(state["citations"]),
+        checklist_composer=without_empty(state["checklist_composer"]),
+        guardrails=without_empty(state["guardrails"]),
     )
-    # GPT-4o writes the summary. Without an OpenAI key the local model does it.
-    return {"summary": run_step("summarize", messages, use_gpt=bool(os.getenv("OPENAI_API_KEY")))}
+    return {"summary": run_step("summarize", messages, use_gpt=True)}
 
 
 def build_app():

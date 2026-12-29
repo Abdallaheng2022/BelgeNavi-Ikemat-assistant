@@ -38,7 +38,8 @@ class FakeModel:
 @pytest.fixture
 def pipeline(monkeypatch):
     model, searched = FakeModel(), []
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    monkeypatch.setattr(BelgeNavi, "ask_gpt", model.get_model_output)
     monkeypatch.setattr(BelgeNavi, "get_model", lambda: model)
     monkeypatch.setattr(BelgeNavi, "retrieve", lambda query, lang: searched.append(lang) or [CHUNK])
     return model, searched
@@ -51,6 +52,19 @@ def test_retrieved_text_reaches_the_steps_that_need_it(pipeline):
     assert CHUNK["text"] in citer
     assert CHUNK["text"] in guardrails
     assert "GUARDRAILS_ISSUE" in summary
+
+
+def test_empty_fields_do_not_reach_the_summary(pipeline):
+    model, _ = pipeline
+    BelgeNavi.run("What is the fee?", BelgeNavi.build_app())
+    assert "'required_docs': []" not in model.prompts[5]
+    assert "810.00 TL" in model.prompts[5]
+
+
+def test_summary_without_gpt_adds_nothing(pipeline, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY")
+    result = BelgeNavi.run("What is the fee?", BelgeNavi.build_app())
+    assert result["summary"]["bullets"] == ["810.00 TL"]
 
 
 def test_made_up_sources_are_removed(pipeline):

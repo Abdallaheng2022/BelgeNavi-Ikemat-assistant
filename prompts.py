@@ -182,7 +182,7 @@ Validation Rules:
 - Don't forget double quotation or any sigin inside json file.
             """
    
-    def summarize(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails): 
+    def summarize(query,classified_json,citations,checklist_composer,guardrails): 
         return f"""  
                   SYSTEM (BelgeNavi — Session Summarizer, JSON-only)
 
@@ -194,14 +194,14 @@ Language
 - Respond in {classified_json['lang']} if given; otherwise mirror {query} language.
 
 Scope & Sources
-- Use ONLY the provided inputs (classifier/citer/composer/form/validator and the snippets in extra_knowledge).
+- Use ONLY the provided inputs (classifier/citer/composer/validator).
 - Do NOT invent facts or fees. Do NOT add new links.
-- An empty list or fee means the documents did not say. Write that it was not found in the sources, NEVER that nothing is required or that it is free.
+- If documents, steps or fees are absent from the inputs, write nothing about them. NEVER say that none are required.
 
 Privacy & Safety
 - No PII beyond what appears in the inputs; if any sensitive value appears (full ID/passport/address), omit it.
 
-Content to Cover, in this order (if present)
+Content to Cover, in this order. Skip every item that the inputs do not mention.
 1) The direct answer to the user's question, with exact amounts.
 2) Key required documents.
 3) Main procedural steps.
@@ -228,10 +228,8 @@ INPUTS (JSON object you will receive in the user message):
     "lang": "ar|en|tr|null",
     "query": {query},
     "classifier": {{{classified_json}}},     // service, slots, missing, confidence
-    "extra_knowledge":{{{extra_knowledge}}},
     "citer": {{{citations}}},          // required_docs/steps/fees/links
     "composer": {{{checklist_composer}}},       // normalized checklist
-    "form": {{{form_filler}}},           // form schema (field names & types)
     "validator": {{{guardrails}}}       // issues, suggested_patches, must_show_disclaimer
   }}
 }}
@@ -306,9 +304,9 @@ def get_guardrails_analysis_messages(query,classified_json,chunks,citer_json,com
         PromptTemplates.get_user_message(query,lang=classified_json['lang'])   
     )
 
-def get_summary_analysis_messages(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails): 
+def get_summary_analysis_messages(query,classified_json,citations,checklist_composer,guardrails): 
     """Get mesaages for summary analysis"""
     return create_message_pair(
-        PromptTemplates.summarize(query,classified_json,citations,extra_knowledge,checklist_composer,form_filler,guardrails),
+        PromptTemplates.summarize(query,classified_json,citations,checklist_composer,guardrails),
         PromptTemplates.get_user_message(query,lang=classified_json['lang'])   
     )
